@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Free Bar Replay Backtester</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --green: #16a34a;
+      --red: #dc2626;
+    }
+    [data-theme="dark"] {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 12px; display: flex; flex-direction: column; gap: 10px; max-width: 1100px; margin: 0 auto; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--surface); padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+    select, button, input { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+    button.buy { background: var(--green); color: #fff; border-color: var(--green); font-weight: 600; }
+    button.sell { background: var(--red); color: #fff; border-color: var(--red); font-weight: 600; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #chart-wrap { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; height: 420px; position: relative; }
+    #chart { width: 100%; height: 100%; }
+    .status { font-size: 12px; color: var(--muted); margin-left: auto; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+    .card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+    .card .val { font-size: 16px; font-weight: 700; margin-top: 2px; }
+    .log { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; max-height: 150px; overflow-y: auto; }
+    .log div { padding: 4px 0; border-bottom: 1px solid var(--border); }
+    .win { color: var(--green); font-weight: 600; }
+    .loss { color: var(--red); font-weight: 600; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Controls: Market Data & Theme -->
+  <div class="bar">
+    <strong>ReplayPro</strong>
+    <select id="symbol">
+      <option value="BTCUSDT">BTC/USDT</option>
+      <option value="ETHUSDT">ETH/USDT</option>
+      <option value="SOLUSDT">SOL/USDT</option>
+    </select>
+    <select id="interval">
+      <option value="15m">15m</option>
+      <option value="1h">1h</option>
+      <option value="4h">4h</option>
+    </select>
+    <button class="primary" onclick="loadCryptoData()">Load Live History</button>
+    <label style="font-size:13px; border:1px solid var(--border); padding:6px 10px; border-radius:6px; background:var(--bg); cursor:pointer;">
+      Import CSV
+      <input type="file" id="csvFile" accept=".csv" style="display:none" onchange="handleCSV(event)" />
+    </label>
+    <button onclick="toggleTheme()" id="themeBtn">Dark</button>
+    <span class="status" id="status">Ready</span>
+  </div>
+
+  <!-- Chart -->
+  <div id="chart-wrap">
+    <div id="chart"></div>
+  </div>
+
+  <!-- Replay Controls -->
+  <div class="bar">
+    <button onclick="resetReplay()">⏮ Reset</button>
+    <button class="primary" onclick="togglePlay()" id="playBtn">▶ Play</button>
+    <button onclick="nextBar()">Next Bar ⏭</button>
+    <select id="speed" onchange="updateSpeed()">
+      <option value="1000">1x (1s)</option>
+      <option value="500" selected>2x (0.5s)</option>
+      <option value="200">5x (0.2s)</option>
+    </select>
+    <span class="status" id="barInfo">Bar: 0 / 0</span>
+  </div>
+
+  <!-- Trade Simulator Controls -->
+  <div class="bar">
+    <span style="font-size:13px; color:var(--muted);">SL %:</span>
+    <input type="number" id="slPct" value="0.5" step="0.1" style="width:65px;" />
+    <span style="font-size:13px; color:var(--muted);">TP % (1:2 = 1.0):</span>
+    <input type="number" id="tpPct" value="1.0" step="0.1" style="width:65px;" />
+    <button class="buy" onclick="openTrade('LONG')">Buy / Long</button>
+    <button class="sell" onclick="openTrade('SHORT')">Sell / Short</button>
+    <button onclick="closeTradeManual()" id="closeBtn" disabled>Close Open</button>
+  </div>
+
+  <!-- Stats -->
+  <div class="stats">
+    <div class="card"><div class="label">Open Position</div><div class="val" id="posVal">None</div></div>
+    <div class="card"><div class="label">Total Trades</div><div class="val" id="totTrades">0</div></div>
+    <div class="card"><div class="label">Win Rate</div><div class="val" id="winRate">0%</div></div>
+    <div class="card"><div class="label">Net PnL (%)</div><div class="val" id="netPnl">0.00%</div></div>
+  </div>
+
+  <!-- Trade Log -->
+  <div class="log" id="tradeLog">
+    <div style="color:var(--muted);">Trade journal empty. Start replay and take a trade.</div>
+  </div>
+
+<script>
+  const IST_OFFSET = 19800; // +05:30 in seconds
+  let allCandles = [];
+  let cursor = 50;
+  let timer = null;
+  let isPlaying = false;
+  let openPos = null;
+  let trades = [];
+  let slLine = null, tpLine = null, entryLine = null;
+
+  const chartEl = document.getElementById('chart');
+  const chart = LightweightCharts.createChart(chartEl, {
+    layout: { background: { color: '#ffffff' }, textColor: '#0f172a' },
+    grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+    timeScale: { timeVisible: true, secondsVisible: false },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal }
+  });
+  const series = chart.addCandlestickSeries({
+    upColor: '#16a34a', downColor: '#dc2626',
+    borderVisible: false, wickUpColor: '#16a34a', wickDownColor: '#dc2626'
+  });
+
+  window.addEventListener('resize', () => {
+    chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
+  });
+
+  function toggleTheme() {
+    const isDark = document.body.getAttribute('data-theme') === 'dark';
+    document.body.setAttribute('data-theme', isDark ? 'light' : 'dark');
+    document.getElementById('themeBtn').textContent = isDark ? 'Dark' : 'Light';
+    chart.applyOptions({
+      layout: { background: { color: isDark ? '#ffffff' : '#0f172a' }, textColor: isDark ? '#0f172a' : '#f8fafc' },
+      grid: { vertLines: { color: isDark ? '#f1f5f9' : '#1e293b' }, horzLines: { color: isDark ? '#f1f5f9' : '#1e293b' } }
+    });
+  }
+
+  async function loadCryptoData() {
+    const sym = document.getElementById('symbol').value;
+    const iv = document.getElementById('interval').value;
+    document.getElementById('status').textContent = 'Fetching...';
+    try {
+      const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${iv}&limit=500`);
+      const data = await res.json();
+      allCandles = data.map(d => ({
+        time: Math.floor(d[0] / 1000) + IST_OFFSET, // Shift to IST for display
+        open: parseFloat(d[1]),
+        high: parseFloat(d[2]),
+        low: parseFloat(d[3]),
+        close: parseFloat(d[4])
+      }));
+      resetReplay();
+      document.getElementById('status').textContent = `${sym} ${iv} loaded (IST)`;
+    } catch (e) {
+      document.getElementById('status').textContent = 'Fetch failed. Try CSV import.';
+    }
+  }
+
+  // Expected CSV format: time,open,high,low,close (time in unix seconds or ISO)
+  function handleCSV(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const lines = ev.target.result.trim().split('\n').slice(1);
+      allCandles = lines.map(l => {
+        const [t, o, h, lw, c] = l.split(',');
+        const ts = isNaN(t) ? Math.floor(new Date(t).getTime() / 1000) : parseInt(t);
+        return { time: ts + IST_OFFSET, open: +o, high: +h, low: +lw, close: +c };
+      }).filter(c => !isNaN(c.open) && !isNaN(c.time));
+      resetReplay();
+      document.getElementById('status').textContent = `CSV loaded (${allCandles.length} bars)`;
+    };
+    reader.readAsText(file);
+  }
+
+  function renderSlice() {
+    if (!allCandles.length) return;
+    const slice = allCandles.slice(0, cursor);
+    series.setData(slice);
+    document.getElementById('barInfo').textContent = `Bar: ${cursor} / ${allCandles.length}`;
+    if (openPos) checkSLTP(allCandles[cursor - 1]);
+  }
+
+  function resetReplay() {
+    stopPlay();
+    clearPositionLines();
+    openPos = null;
+    trades = [];
+    cursor = Math.min(50, allCandles.length);
+    updateStats();
+    renderSlice();
+    chart.timeScale().fitContent();
+  }
+
+  function nextBar() {
+    if (cursor >= allCandles.length) { stopPlay(); return; }
+    cursor++;
+    renderSlice();
+  }
+
+  function togglePlay() {
+    if (isPlaying) stopPlay();
+    else {
+      isPlaying = true;
+      document.getElementById('playBtn').textContent = '⏸ Pause';
+      timer = setInterval(nextBar, parseInt(document.getElementById('speed').value));
+    }
+  }
+
+  function stopPlay() {
+    isPlaying = false;
+    clearInterval(timer);
+    document.getElementById('playBtn').textContent = '▶ Play';
+  }
+
+  function updateSpeed() {
+    if (isPlaying) { stopPlay(); togglePlay(); }
+  }
+
+  function clearPositionLines() {
+    if (entryLine) { series.removePriceLine(entryLine); entryLine = null; }
+    if (slLine) { series.removePriceLine(slLine); slLine = null; }
+    if (tpLine) { series.removePriceLine(tpLine); tpLine = null; }
+  }
+
+  function openTrade(side) {
+    if (!allCandles.length || openPos) return;
+    const bar = allCandles[cursor - 1];
+    const slP = parseFloat(document.getElementById('slPct').value) / 100;
+    const tpP = parseFloat(document.getElementById('tpPct').value) / 100;
+    const entry = bar.close;
+    const sl = side === 'LONG' ? entry * (1 - slP) : entry * (1 + slP);
+    const tp = side === 'LONG' ? entry * (1 + tpP) : entry * (1 - tpP);
+
+    openPos = { side, entry, sl, tp };
+    entryLine = series.createPriceLine({ price: entry, color: '#2563eb', lineWidth: 1, title: 'ENTRY' });
+    slLine = series.createPriceLine({ price: sl, color: '#dc2626', lineWidth: 1, lineStyle: 2, title: 'SL' });
+    tpLine = series.createPriceLine({ price: tp, color: '#16a34a', lineWidth: 1, lineStyle: 2, title: 'TP' });
+    document.getElementById('posVal').textContent = `${side} @ ${entry.toFixed(2)}`;
+    document.getElementById('closeBtn').disabled = false;
+  }
+
+  function checkSLTP(bar) {
+    if (!openPos) return;
+    const { side, entry, sl, tp } = openPos;
+    let exit = null, result = '';
+    if (side === 'LONG') {
+      if (bar.low <= sl) { exit = sl; result = 'SL'; } // Conservative: check SL first
+      else if (bar.high >= tp) { exit = tp; result = 'TP'; }
+    } else {
+      if (bar.high >= sl) { exit = sl; result = 'SL'; }
+      else if (bar.low <= tp) { exit = tp; result = 'TP'; }
+    }
+    if (exit !== null) finishTrade(exit, result);
+  }
+
+  function closeTradeManual() {
+    if (!openPos) return;
+    finishTrade(allCandles[cursor - 1].close, 'MANUAL');
+  }
+
+  function finishTrade(exit, reason) {
+    const { side, entry } = openPos;
+    const pnl = side === 'LONG' ? ((exit - entry) / entry) * 100 : ((entry - exit) / entry) * 100;
+    trades.unshift({ side, entry, exit, pnl, reason });
+    openPos = null;
+    clearPositionLines();
+    document.getElementById('posVal').textContent = 'None';
+    document.getElementById('closeBtn').disabled = true;
+    updateStats();
+  }
+
+  function updateStats() {
+    const wins = trades.filter(t => t.pnl > 0).length;
+    const net = trades.reduce((acc, t) => acc + t.pnl, 0);
+    document.getElementById('totTrades').textContent = trades.length;
+    document.getElementById('winRate').textContent = trades.length ? `${((wins / trades.length) * 100).toFixed(0)}%` : '0%';
+    document.getElementById('netPnl').textContent = `${net.toFixed(2)}%`;
+
+    const logEl = document.getElementById('tradeLog');
+    if (!trades.length) {
+      logEl.innerHTML = '<div style="color:var(--muted);">Trade journal empty. Start replay and take a trade.</div>';
+      return;
+    }
+    logEl.innerHTML = trades.map(t =>
+      `<div><span class="${t.pnl >= 0 ? 'win' : 'loss'}">${t.side} (${t.reason})</span> | In: ${t.entry.toFixed(2)} → Out: ${t.exit.toFixed(2)} | PnL: <span class="${t.pnl >= 0 ? 'win' : 'loss'}">${t.pnl.toFixed(2)}%</span></div>`
+    ).join('');
+  }
+
+  // Auto-load on start
+  loadCryptoData();
+</script>
+</body>
+</html>
