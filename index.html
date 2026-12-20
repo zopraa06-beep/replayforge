@@ -477,5 +477,502 @@
     document.getElementById('modalBackdrop').classList.add('open');
     document.getElementById('modalCloseBtn').focus();
   }
+  function confirmAction(action, triggerEl) {
+    lastFocusedEl = triggerEl || document.activeElement;
+    const labels = {
+      reset: ['Reset Replay?', 'Clears the open trade and resets the cursor. Journal remains saved.'],
+      random: ['Random Start?', 'Jumps to a random bar and clears the open trade. Journal remains saved.'],
+      clearJournal: ['Clear Trade Journal?', 'Permanently deletes all trades and unlocks starting capital.']
+    };
+    const [title, body] = labels[action];
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').textContent = body;
+    const actions = document.getElementById('modalActions');
+    actions.innerHTML = `
+      <button id="modalCancelBtn" onclick="closeModal()">Cancel</button>
+      <button class="sell" id="modalConfirmBtn">Confirm</button>
+    `;
+    document.getElementById('modalConfirmBtn').onclick = () => {
+      if (action === 'reset') resetReplay(Math.min(150, allCandles.length), true);
+      if (action === 'random') randomStart(true);
+      if (action === 'clearJournal') {
+        trades = [];
+        saveJournal();
+        rebuildEquityCurve();
+        updateStats();
+        syncCapitalLock();
+        syncActionButtons();
+      }
+      closeModal();
+    };
+    document.getElementById('modalBackdrop').classList.add('open');
+    document.getElementById('modalCancelBtn').focus();
+  }
 
+  function syncCapitalLock() {
+    document.getElementById('capital').disabled = Boolean(openPos) || trades.length > 0;
+  }
+
+  function onCapitalChange() {
+    if (openPos || trades.length > 0) return;
+    const cap = readFinite('capital', 1000);
+    if (cap < 10) document.getElementById('capital').value = 1000;
+    saveSettings();
+    saveJournal();
+    rebuildEquityCurve();
+    updateStats();
+  }
+
+  function syncOlderBtn() {
+    const sym = document.getElementById('symbol').value.trim().toUpperCase();
+    const iv = document.getElementById('interval').value;
+    const canLoadOlder = dataSource === 'api' && allCandles.length > 0 && sym === loadedSymbol && iv === loadedInterval && !isFetching;
+    document.getElementById('olderBtn').disabled = !canLoadOlder;
+  }
+
+  function syncActionButtons() {
+    const hasOpen = Boolean(openPos);
+    const bal = currentBalance();
+    const atEnd = !allCandles.length || cursor >= allCandles.length;
+    document.getElementById('buyBtn').disabled = hasOpen || atEnd || bal <= 0;
+    document.getElementById('sellBtn').disabled = hasOpen || atEnd || bal <= 0;
+    document.getElementById('closeBtn').disabled = !hasOpen;
+    document.getElementById('latestBtn').disabled = hasOpen || atEnd || isFetching;
+    document.getElementById('nextBtn').disabled = atEnd || isFetching;
+    document.getElementById('skipBtn').disabled = atEnd || isFetching;
+    document.getElementById('loadBtn').disabled = isFetching;
+    syncOlderBtn();
+    syncCapitalLock();
+  }
+
+  function sortAndDedup(candles) {
+    candles.sort((a, b) => a.time - b.time);
+    const out = [];
+    for (const c of candles) {
+      if (!out.length || out[out.length - 1].time !== c.time) out.push(c);
+      else out[out.length - 1] = c;
+    }
+    return out;
+  }
+
+  async function fetchWithTimeout(url, ms = 12000) {
+    const ctrl = new AbortController();
+    const id = setTimeout(() => ctrl.abort(), ms);
+    try { return await fetch(url, { signal: ctrl.signal }); }
+    finally { clearTimeout(id); }
+  }
+
+  async function loadCryptoData(loadOlder = false) {
+    if (isFetching) return;
+    const sym = document.getElementById('symbol').value.trim().toUpperCase() || 'BTCUSDT';
+    const iv = document.getElementById('interval').value;
+    document.getElementById('symbol').value = sym;
+    saveSettings();
+
+    if (loadOlder && (dataSource !== 'api' || sym !== loadedSymbol || iv !== loadedInterval)) {
+      document.getElementById('status').textContent = 'Load fresh bars for selected symbol/interval first';
+      syncOlderBtn();
+      return;
+    }
+
+    isFetching = true;
+    syncActionButtons();
+    document.getElementById('status').textContent = loadOlder ? 'Loading older...' : 'Fetching...';
+
+    let url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${iv}&limit=1000`;
+    if (loadOlder && allCandles.length) {
+      url += `&endTime=${allCandles[0].time * 1000 - 1}`;
+    }
+
+    try {
+      const res = await fetchWithTimeout(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data) || !data.length) throw new Error('Empty response');
+
+      const parsed = data.map(d => ({
+        time: Math.floor(d[0] / 1000),
+        open: parseFloat(d[1]), high: parseFloat(d[2]), low: parseFloat(d[3]), close: parseFloat(d[4])
+      })).filter(c => Number.isFinite(c.time) && Number.isFinite(c.open) && Number.isFinite(c.close));
+
+      dataSource = 'api';
+      loadedSymbol = sym;
+      loadedInterval = iv;
+
+      if (loadOlder && allCandles.length) {
+        const prevLen = allCandles.length;
+        allCandles = sortAndDedup([...parsed, ...allCandles]);
+        const added = Math.max(0, allCandles.length - prevLen);
+        cursor = Math.min(cursor + added, allCandles.length);
+        renderFullSlice();
+        document.getElementById('status').textContent = `+${added} older (${allCandles.length} bars)`;
+      } else {
+        allCandles = sortAndDedup(parsed);
+        resetReplay(Math.min(150, allCandles.length), true);
+        document.getElementById('status').textContent = `${sym} ${iv} (${allCandles.length} bars)`;
+      }
+    } catch (e) {
+      const msg = e.name === 'AbortError' ? 'Request timed out' : e.message;
+      document.getElementById('status').textContent = `Fetch error: ${msg}. Use CSV.`;
+    } finally {
+      isFetching = false;
+      syncActionButtons();
+    }
+  }
+
+  function handleCSV(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const rawLines = ev.target.result.trim().split(/\r?\n/).filter(Boolean);
+      if (!rawLines.length) return;
+      const delim = rawLines[0].includes(';') ? ';' : ',';
+      const firstParts = rawLines[0].split(delim);
+      const hasHeader = !Number.isFinite(Number(firstParts[1])) || !Number.isFinite(Number(firstParts[2]));
+      const lines = hasHeader ? rawLines.slice(1) : rawLines;
+
+      const parsed = [];
+      for (const l of lines) {
+        const cols = l.split(delim).map(x => x.trim());
+        if (cols.length < 5) continue;
+        const n = Number(cols[0]);
+        const ts = Number.isFinite(n) ? (n > 1e12 ? Math.floor(n / 1000) : Math.floor(n)) : Math.floor(new Date(cols[0]).getTime() / 1000);
+        const o = parseFloat(cols[1]), h = parseFloat(cols[2]), lw = parseFloat(cols[3]), c = parseFloat(cols[4]);
+        if (![ts, o, h, lw, c].every(Number.isFinite)) continue;
+        parsed.push({ time: ts, open: o, high: h, low: lw, close: c });
+      }
+      if (!parsed.length) {
+        document.getElementById('status').textContent = 'Invalid CSV (need time,o,h,l,c)';
+        return;
+      }
+      allCandles = sortAndDedup(parsed);
+      dataSource = 'csv';
+      loadedSymbol = '';
+      loadedInterval = '';
+      resetReplay(Math.min(150, allCandles.length), true);
+      document.getElementById('status').textContent = `CSV loaded (${allCandles.length} bars)`;
+    };
+    reader.readAsText(file);
+  }
+
+  function renderFullSlice() {
+    if (!allCandles.length) return;
+    series.setData(allCandles.slice(0, cursor));
+    series.setMarkers(markers);
+    document.getElementById('barInfo').textContent = `Bar: ${cursor} / ${allCandles.length}`;
+  }
+
+  function rebuildEquityCurve() {
+    const startCap = readFinite('capital', 1000);
+    const chrono = [...trades].reverse();
+    let bal = startCap;
+    const pts = [{ time: EQ_BASE_TS, value: startCap }];
+    chrono.forEach((t, idx) => {
+      bal += t.pnlUsd;
+      pts.push({ time: EQ_BASE_TS + idx + 1, value: bal });
+    });
+    eqSeries.setData(pts);
+    eqChart.timeScale().fitContent();
+  }
+
+  function resetReplay(startCursor = 100, keepJournal = true) {
+    stopPlay();
+    clearPositionLines();
+    openPos = null;
+    markers = [];
+    if (!keepJournal) { trades = []; saveJournal(); }
+    cursor = allCandles.length ? Math.min(Math.max(10, startCursor), allCandles.length) : 0;
+    document.getElementById('posVal').textContent = 'None';
+    document.getElementById('floatVal').textContent = '$0.00';
+    renderFullSlice();
+    rebuildEquityCurve();
+    updateStats();
+    syncActionButtons();
+    chart.timeScale().fitContent();
+  }
+
+  function randomStart(keepJournal = true) {
+    if (allCandles.length < 60) return;
+    const min = 50;
+    const max = Math.max(min, allCandles.length - 50);
+    resetReplay(Math.floor(Math.random() * (max - min)) + min, keepJournal);
+  }
+
+  function jumpToLatest() {
+    if (openPos || !allCandles.length || cursor >= allCandles.length) return;
+    stopPlay();
+    while (cursor < allCandles.length) {
+      const prev = cursor;
+      nextBar();
+      if (cursor === prev) break;
+    }
+    chart.timeScale().scrollToRealTime();
+  }
+
+  function nextBar() {
+    if (!allCandles.length || cursor >= allCandles.length) {
+      stopPlay();
+      if (openPos) closeTradeAt(allCandles[cursor - 1].close, 'END_OF_DATA', allCandles[cursor - 1], false);
+      syncActionButtons();
+      return;
+    }
+    const bar = allCandles[cursor];
+    cursor++;
+    series.update(bar);
+    document.getElementById('barInfo').textContent = `Bar: ${cursor} / ${allCandles.length}`;
+    if (openPos) checkSLTP(bar);
+    if (cursor >= allCandles.length) {
+      stopPlay();
+      if (openPos) closeTradeAt(bar.close, 'END_OF_DATA', bar, false);
+    }
+    updateFloatingPnl();
+    syncActionButtons();
+  }
+
+  function skipBars(n) {
+    for (let i = 0; i < n; i++) {
+      const hadOpen = Boolean(openPos);
+      const prev = cursor;
+      nextBar();
+      if (cursor === prev) break;
+      if (hadOpen && !openPos) break;
+    }
+  }
+
+  function togglePlay() {
+    if (isPlaying) stopPlay();
+    else {
+      if (!allCandles.length || cursor >= allCandles.length) return;
+      isPlaying = true;
+      document.getElementById('playBtn').textContent = '⏸ Pause';
+      syncActionButtons();
+      timer = setInterval(() => {
+        if (cursor >= allCandles.length) { stopPlay(); return; }
+        nextBar();
+      }, parseInt(document.getElementById('speed').value, 10));
+    }
+  }
+
+  function stopPlay() {
+    isPlaying = false;
+    clearInterval(timer);
+    timer = null;
+    document.getElementById('playBtn').textContent = '▶ Play';
+    syncActionButtons();
+  }
+
+  function updateSpeed() {
+    if (isPlaying) { stopPlay(); togglePlay(); }
+  }
+
+  function clearPositionLines() {
+    if (entryLine) { series.removePriceLine(entryLine); entryLine = null; }
+    if (slLine) { series.removePriceLine(slLine); slLine = null; }
+    if (tpLine) { series.removePriceLine(tpLine); tpLine = null; }
+  }
+
+  function currentBalance() {
+    const startCap = readFinite('capital', 1000);
+    return startCap + trades.reduce((acc, t) => acc + t.pnlUsd, 0);
+  }
+
+  function openTrade(side) {
+    if (!allCandles.length || openPos) return;
+    const bal = currentBalance();
+    if (bal <= 0) return;
+
+    const slPctVal = readFinite('slPct', NaN);
+    const tpPctVal = readFinite('tpPct', NaN);
+    const riskPctVal = readFinite('riskPct', NaN);
+    const maxLevVal = Math.max(1, readFinite('maxLev', 10));
+    const slipP = Math.max(0, readFinite('slipPct', 0)) / 100;
+
+    if (![slPctVal, tpPctVal, riskPctVal].every(v => Number.isFinite(v) && v > 0)) {
+      document.getElementById('status').textContent = 'Enter valid positive SL, TP, and Risk %';
+      return;
+    }
+
+    const slP = slPctVal / 100;
+    const tpP = tpPctVal / 100;
+    const intendedRiskUsd = bal * (riskPctVal / 100);
+    const notional = Math.min(intendedRiskUsd / slP, bal * maxLevVal);
+    if (notional <= 0) return;
+
+    const actualRiskUsd = notional * slP;
+    const bar = allCandles[cursor - 1];
+    const entry = side === 'LONG' ? bar.close * (1 + slipP) : bar.close * (1 - slipP);
+    const sl = side === 'LONG' ? entry * (1 - slP) : entry * (1 + slP);
+    const tp = side === 'LONG' ? entry * (1 + tpP) : entry * (1 - tpP);
+    const note = document.getElementById('tradeNote').value.trim();
+    const sym = document.getElementById('symbol').value.trim().toUpperCase() || 'CSV';
+    const iv = document.getElementById('interval').value;
+
+    openPos = {
+      side, entry, sl, tp, notional, actualRiskUsd,
+      entryTime: bar.time, note,
+      symbol: sym, interval: iv, dataset: `${sym}_${iv}`
+    };
+
+    entryLine = series.createPriceLine({ price: entry, color: '#2563eb', lineWidth: 1, title: 'ENTRY' });
+    slLine = series.createPriceLine({ price: sl, color: '#dc2626', lineWidth: 1, lineStyle: 2, title: 'SL' });
+    tpLine = series.createPriceLine({ price: tp, color: '#16a34a', lineWidth: 1, lineStyle: 2, title: 'TP' });
+
+    markers.push({
+      time: bar.time, position: side === 'LONG' ? 'belowBar' : 'aboveBar',
+      color: side === 'LONG' ? '#16a34a' : '#dc2626',
+      shape: side === 'LONG' ? 'arrowUp' : 'arrowDown', text: side
+    });
+    series.setMarkers(markers);
+
+    document.getElementById('posVal').textContent = `${side} $${notional.toFixed(0)}`;
+    updateFloatingPnl();
+    syncActionButtons();
+  }
+
+  function checkSLTP(bar) {
+    if (!openPos) return;
+    const { side, sl, tp } = openPos;
+    let exit = null, reason = '', applySlip = false;
+
+    if (side === 'LONG') {
+      if (bar.open <= sl) { exit = bar.open; reason = 'SL GAP'; applySlip = true; }
+      else if (bar.low <= sl) { exit = sl; reason = 'SL'; applySlip = true; }
+      else if (bar.open >= tp) { exit = bar.open; reason = 'TP GAP'; applySlip = false; }
+      else if (bar.high >= tp) { exit = tp; reason = 'TP'; applySlip = false; }
+    } else {
+      if (bar.open >= sl) { exit = bar.open; reason = 'SL GAP'; applySlip = true; }
+      else if (bar.high >= sl) { exit = sl; reason = 'SL'; applySlip = true; }
+      else if (bar.open <= tp) { exit = bar.open; reason = 'TP GAP'; applySlip = false; }
+      else if (bar.low <= tp) { exit = tp; reason = 'TP'; applySlip = false; }
+    }
+    if (exit !== null) closeTradeAt(exit, reason, bar, applySlip);
+  }
+
+  function closeTradeManual() {
+    if (!openPos || !allCandles.length) return;
+    closeTradeAt(allCandles[cursor - 1].close, 'MANUAL', allCandles[cursor - 1], true);
+  }
+
+  function closeTradeAt(rawExit, reason, bar, applySlip) {
+    const slipP = applySlip ? Math.max(0, readFinite('slipPct', 0)) / 100 : 0;
+    const feeP = Math.max(0, readFinite('feePct', 0)) / 100;
+    const { side, entry, notional, actualRiskUsd, entryTime, note, symbol, interval, dataset } = openPos;
+
+    const exit = side === 'LONG' ? rawExit * (1 - slipP) : rawExit * (1 + slipP);
+    const grossPct = side === 'LONG' ? (exit - entry) / entry : (entry - exit) / entry;
+    const feesUsd = notional * feeP * 2;
+    const pnlUsd = grossPct * notional - feesUsd;
+    const rMult = actualRiskUsd > 0 ? pnlUsd / actualRiskUsd : 0;
+
+    trades.unshift({
+      side, symbol, interval, dataset, entry, exit, notional, feesUsd, pnlUsd, rMult, reason,
+      entryTime, exitTime: bar.time, note
+    });
+    saveJournal();
+
+    openPos = null;
+    clearPositionLines();
+    document.getElementById('posVal').textContent = 'None';
+    document.getElementById('floatVal').textContent = '$0.00';
+    document.getElementById('floatVal').className = 'val';
+
+    markers.push({
+      time: bar.time, position: side === 'LONG' ? 'aboveBar' : 'belowBar',
+      color: pnlUsd >= 0 ? '#16a34a' : '#dc2626', shape: 'circle',
+      text: `${reason} ${pnlUsd >= 0 ? '+' : ''}${pnlUsd.toFixed(1)}`
+    });
+    series.setMarkers(markers);
+
+    rebuildEquityCurve();
+    updateStats();
+    syncActionButtons();
+  }
+
+  function updateFloatingPnl() {
+    const el = document.getElementById('floatVal');
+    if (!openPos || !allCandles.length) {
+      el.textContent = '$0.00';
+      el.className = 'val';
+      return;
+    }
+    const bar = allCandles[cursor - 1];
+    const feeP = Math.max(0, readFinite('feePct', 0)) / 100;
+    const pct = openPos.side === 'LONG'
+      ? (bar.close - openPos.entry) / openPos.entry
+      : (openPos.entry - bar.close) / openPos.entry;
+    const floating = pct * openPos.notional - openPos.notional * feeP * 2;
+    el.textContent = `${floating >= 0 ? '+' : ''}$${floating.toFixed(2)}`;
+    el.className = `val ${floating >= 0 ? 'win' : 'loss'}`;
+  }
+
+  function updateStats() {
+    const startCap = readFinite('capital', 1000);
+    const bal = currentBalance();
+    const netUsd = bal - startCap;
+
+    const wins = trades.filter(t => t.pnlUsd > 0);
+    const losses = trades.filter(t => t.pnlUsd <= 0);
+    const grossWin = wins.reduce((a, t) => a + t.pnlUsd, 0);
+    const grossLoss = Math.abs(losses.reduce((a, t) => a + t.pnlUsd, 0));
+    const pf = grossLoss > 0 ? (grossWin / grossLoss).toFixed(2) : (grossWin > 0 ? '∞' : '0.00');
+    const avgR = trades.length ? (trades.reduce((a, t) => a + t.rMult, 0) / trades.length).toFixed(2) : '0.00';
+    const best = trades.length ? Math.max(...trades.map(t => t.pnlUsd)) : 0;
+    const worst = trades.length ? Math.min(...trades.map(t => t.pnlUsd)) : 0;
+
+    const chrono = [...trades].reverse();
+    let eq = startCap, peak = startCap, maxDD = 0;
+    let curW = 0, curL = 0, maxW = 0, maxL = 0;
+    for (const t of chrono) {
+      eq += t.pnlUsd;
+      if (eq > peak) peak = eq;
+      const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+      if (dd > maxDD) maxDD = dd;
+      if (t.pnlUsd > 0) { curW++; curL = 0; maxW = Math.max(maxW, curW); }
+      else { curL++; curW = 0; maxL = Math.max(maxL, curL); }
+    }
+
+    document.getElementById('balVal').textContent = `$${bal.toFixed(2)}`;
+    const netEl = document.getElementById('netPnl');
+    netEl.textContent = `${netUsd >= 0 ? '+' : ''}$${netUsd.toFixed(2)}`;
+    netEl.className = `val ${netUsd >= 0 ? 'win' : 'loss'}`;
+    document.getElementById('winRate').textContent = `${trades.length} / ${trades.length ? ((wins.length / trades.length) * 100).toFixed(0) : 0}%`;
+    document.getElementById('pfVal').textContent = pf;
+    document.getElementById('ddVal').textContent = `${maxDD.toFixed(2)}%`;
+    document.getElementById('avgRVal').textContent = `${avgR}R`;
+    document.getElementById('bwVal').textContent = `$${best.toFixed(1)} / $${worst.toFixed(1)}`;
+    document.getElementById('streakVal').textContent = `${maxW} / ${maxL}`;
+
+    const logEl = document.getElementById('tradeLog');
+    if (!trades.length) {
+      logEl.innerHTML = '<div style="color:var(--muted);">Trade journal empty.</div>';
+      return;
+    }
+    logEl.innerHTML = trades.map((t, i) => `
+      <div class="log-row" onclick="focusTrade(${i})">
+        <div>
+          <span class="${t.pnlUsd >= 0 ? 'win' : 'loss'}">${escapeHtml(t.side)} (${escapeHtml(t.reason)})</span>
+          · ${escapeHtml(t.dataset || `${t.symbol || ''}_${t.interval || ''}`)} · ${t.entry.toFixed(2)} → ${t.exit.toFixed(2)}
+          ${t.note ? `<span class="note-tag">· ${escapeHtml(t.note)}</span>` : ''}
+        </div>
+        <div class="${t.pnlUsd >= 0 ? 'win' : 'loss'}">${t.pnlUsd >= 0 ? '+' : ''}$${t.pnlUsd.toFixed(2)} (${t.rMult.toFixed(2)}R)</div>
+      </div>
+    `).join('');
+  }
+
+  function focusTrade(idx) {
+    const t = trades[idx];
+    if (!t) return;
+    const step = INTERVAL_SEC[t.interval] || 900;
+    const pad = step * 35;
+    chart.timeScale().setVisibleRange({ from: t.entryTime - pad, to: t.exitTime + pad });
+  }
+
+  async function exportCSV() {
+    if (!trades.length) return;
+    const header = 'Entry_Time,Exit_Time,Dataset,Symbol,Interval,Side,Reason,Size_USD,Entry,Exit,Fees_USD,PnL_USD,R_Multiple,Note\n';
+    const rows = trades.map(t => [
+      csvSafeText(new Date(t.entryTime * 1000).toISOString()),
+      csvSafeText(new Date(t.exitTime * 1000).toISOString()),
+      csvSafeText(t.dataset 
    
