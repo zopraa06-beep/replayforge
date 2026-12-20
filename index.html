@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>ReplayForge — Pro Bar Replay Backtester</title>
+  <!-- For offline/Play Store builds, replace unpkg with local lightweight-charts bundle -->
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
@@ -31,7 +32,7 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      max-width: 1200px;
+      max-width: 1220px;
       margin: 0 auto;
     }
     .bar {
@@ -45,6 +46,7 @@
       border-radius: 10px;
     }
     select, button, input {
+      min-height: 44px;
       padding: 9px 11px;
       border-radius: 8px;
       border: 1px solid var(--border);
@@ -57,22 +59,33 @@
     button.buy { background: var(--green); color: #fff; border-color: var(--green); font-weight: 600; }
     button.sell { background: var(--red); color: #fff; border-color: var(--red); font-weight: 600; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .field { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
-    .field input { width: 72px; padding: 7px 8px; }
+    .field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+    .field input { width: 82px; min-height: 44px; padding: 8px 9px; }
+    .file-btn {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--bg);
+      cursor: pointer;
+    }
     #chart-wrap {
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow: hidden;
-      height: 52vh;
-      min-height: 300px;
-      max-height: 580px;
+      height: 50vh;
+      min-height: 290px;
+      max-height: 560px;
       position: relative;
     }
     #equity-wrap {
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow: hidden;
-      height: 120px;
+      height: 125px;
       background: var(--surface);
     }
     #chart, #equity-chart { width: 100%; height: 100%; }
@@ -87,14 +100,16 @@
       border-radius: 8px;
       padding: 8px 10px;
       font-size: 12px;
-      max-height: 200px;
+      max-height: 210px;
       overflow-y: auto;
     }
     .log-row {
-      padding: 6px 4px;
+      min-height: 44px;
+      padding: 8px 6px;
       border-bottom: 1px solid var(--border);
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
       gap: 6px;
       cursor: pointer;
@@ -103,6 +118,19 @@
     .win { color: var(--green); font-weight: 600; }
     .loss { color: var(--red); font-weight: 600; }
     .note-tag { color: var(--muted); font-style: italic; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 12px; max-width: 460px; width: 100%; padding: 16px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .modal-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+    .footer-note { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+    .footer-note a { color: var(--accent); text-decoration: none; }
   </style>
 </head>
 <body>
@@ -110,7 +138,7 @@
   <!-- Top Controls -->
   <div class="bar">
     <strong>ReplayForge</strong>
-    <input id="symbol" list="symbolList" value="BTCUSDT" placeholder="Symbol..." style="width:110px; text-transform:uppercase;" />
+    <input id="symbol" list="symbolList" value="BTCUSDT" placeholder="Symbol..." style="width:110px; text-transform:uppercase;" onchange="syncOlderBtn()" />
     <datalist id="symbolList">
       <option value="BTCUSDT"></option>
       <option value="ETHUSDT"></option>
@@ -120,7 +148,7 @@
       <option value="ADAUSDT"></option>
       <option value="DOGEUSDT"></option>
     </datalist>
-    <select id="interval">
+    <select id="interval" onchange="syncOlderBtn()">
       <option value="1m">1m</option>
       <option value="5m">5m</option>
       <option value="15m" selected>15m</option>
@@ -129,12 +157,17 @@
       <option value="4h">4h</option>
       <option value="1d">1d</option>
     </select>
-    <button class="primary" onclick="loadCryptoData(false)">Load 1000 Bars</button>
-    <button onclick="loadCryptoData(true)">+ Older</button>
-    <label style="font-size:13px; border:1px solid var(--border); padding:8px 10px; border-radius:8px; background:var(--bg); cursor:pointer;">
+    <button class="primary" id="loadBtn" onclick="loadCryptoData(false)">Load 1000 Bars</button>
+    <button id="olderBtn" onclick="loadCryptoData(true)" disabled>+ Older</button>
+    <label class="file-btn">
       CSV
       <input type="file" id="csvFile" accept=".csv,.txt" style="display:none" onchange="handleCSV(event)" />
     </label>
+    <select id="tzMode" onchange="applyTimezone()">
+      <option value="device" selected>Local TZ</option>
+      <option value="Asia/Kolkata">IST (+5:30)</option>
+      <option value="UTC">UTC</option>
+    </select>
     <button onclick="toggleTheme()" id="themeBtn">Dark</button>
     <span class="status" id="status">Ready</span>
   </div>
@@ -146,25 +179,26 @@
 
   <!-- Replay Controls -->
   <div class="bar">
-    <button onclick="resetReplay()">⏮ Reset</button>
-    <button onclick="randomStart()">🎲 Random</button>
+    <button onclick="confirmAction('reset', this)">⏮ Reset</button>
+    <button onclick="confirmAction('random', this)">🎲 Random</button>
     <button class="primary" onclick="togglePlay()" id="playBtn">▶ Play</button>
-    <button onclick="nextBar()">Next ⏭</button>
-    <button onclick="skipBars(10)">+10</button>
+    <button onclick="nextBar()" id="nextBtn">Next ⏭</button>
+    <button onclick="skipBars(10)" id="skipBtn">+10</button>
     <select id="speed" onchange="updateSpeed()">
       <option value="1000">1x (1s)</option>
       <option value="450" selected>2x (0.45s)</option>
       <option value="180">5x (0.18s)</option>
       <option value="60">15x (fast)</option>
     </select>
-    <button onclick="jumpToLatest()">Latest</button>
+    <button onclick="jumpToLatest()" id="latestBtn">Latest</button>
     <span class="status" id="barInfo">Bar: 0 / 0</span>
   </div>
 
   <!-- Risk & Trade Controls -->
   <div class="bar">
-    <div class="field">Cap($): <input type="number" id="capital" value="1000" min="10" step="100" onchange="saveSettings(); updateStats();" /></div>
+    <div class="field">Cap($): <input type="number" id="capital" value="1000" min="10" step="100" onchange="onCapitalChange()" /></div>
     <div class="field">Risk(%): <input type="number" id="riskPct" value="1" min="0.1" step="0.1" onchange="saveSettings()" /></div>
+    <div class="field">MaxLev: <input type="number" id="maxLev" value="10" min="1" max="125" step="1" onchange="saveSettings()" /></div>
     <div class="field">SL(%): <input type="number" id="slPct" value="0.5" min="0.05" step="0.1" onchange="saveSettings()" /></div>
     <div class="field">TP(%): <input type="number" id="tpPct" value="1.0" min="0.05" step="0.1" onchange="saveSettings()" /></div>
     <div class="field">Fee(%): <input type="number" id="feePct" value="0.04" min="0" step="0.01" onchange="saveSettings()" /></div>
@@ -172,15 +206,17 @@
   </div>
   <div class="bar">
     <input type="text" id="tradeNote" placeholder="Setup note (e.g. Sweep + FVG)..." style="flex:1; min-width:140px;" />
-    <button class="buy" onclick="openTrade('LONG')">Buy / Long (B)</button>
-    <button class="sell" onclick="openTrade('SHORT')">Sell / Short (S)</button>
+    <button class="buy" id="buyBtn" onclick="openTrade('LONG')">Buy / Long (B)</button>
+    <button class="sell" id="sellBtn" onclick="openTrade('SHORT')">Sell / Short (S)</button>
     <button onclick="closeTradeManual()" id="closeBtn" disabled>Close Open</button>
-    <button onclick="exportCSV()">Export Journal</button>
+    <button onclick="exportCSV()" id="exportBtn">Export CSV</button>
+    <button onclick="confirmAction('clearJournal', this)">Clear Log</button>
   </div>
 
   <!-- Stats Dashboard -->
   <div class="stats">
     <div class="card"><div class="label">Open Pos</div><div class="val" id="posVal">None</div></div>
+    <div class="card"><div class="label">Floating PnL</div><div class="val" id="floatVal">$0.00</div></div>
     <div class="card"><div class="label">Balance ($)</div><div class="val" id="balVal">$1,000.00</div></div>
     <div class="card"><div class="label">Net PnL ($)</div><div class="val" id="netPnl">$0.00</div></div>
     <div class="card"><div class="label">Trades / Win%</div><div class="val" id="winRate">0 / 0%</div></div>
@@ -191,37 +227,116 @@
     <div class="card"><div class="label">Max Streak W/L</div><div class="val" id="streakVal">0 / 0</div></div>
   </div>
 
-  <!-- Equity Curve -->
+  <!-- Equity Curve (Trade # based) -->
   <div id="equity-wrap">
     <div id="equity-chart"></div>
   </div>
 
   <!-- Trade Journal -->
   <div class="log" id="tradeLog">
-    <div style="color:var(--muted);">Trade journal empty. Start replay and take a trade (shortcuts: Space = Play/Pause, → = Next Bar, B = Buy, S = Sell).</div>
+    <div style="color:var(--muted);">Trade journal empty. Shortcuts: Space = Play/Pause, → = Next Bar, B = Buy, S = Sell.</div>
+  </div>
+
+  <div class="footer-note">
+    <span>No real funds; simulated backtesting only, not investment advice.</span>
+    <span>
+      <a href="#" onclick="openInfoModal('disclaimer', this); return false;">Disclaimer</a> ·
+      <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> ·
+      <a href="#" onclick="openInfoModal('privacy', this); return false;">In-App Summary</a>
+    </span>
+  </div>
+
+  <!-- Confirmation / Info Modal -->
+  <div class="modal-backdrop" id="modalBackdrop" role="dialog" aria-modal="true" onclick="onBackdropClick(event)">
+    <div class="modal">
+      <h3 id="modalTitle">Confirm</h3>
+      <p id="modalBody"></p>
+      <div class="modal-actions" id="modalActions"></div>
+    </div>
   </div>
 
 <script>
-  const IST_OFFSET = 19800; // +05:30 seconds
-  const STORAGE_KEY = 'replayforge_v2_settings';
+  const INTERVAL_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
+  const SETTINGS_KEY = 'replayforge_v4_settings';
+  const JOURNAL_KEY = 'replayforge_v4_journal';
 
   let allCandles = [];
+  let dataSource = 'none';
+  let loadedSymbol = '';
+  let loadedInterval = '';
   let cursor = 100;
   let timer = null;
   let isPlaying = false;
+  let isFetching = false;
   let openPos = null;
   let trades = [];
   let markers = [];
-  let equityPoints = [];
   let slLine = null, tpLine = null, entryLine = null;
   let currentTheme = 'light';
+  let tzMode = 'device';
+  let lastFocusedEl = null;
 
-  // Safe localStorage helpers
+  // Cached Intl formatters per timezone
+  let cachedTz = '';
+  let fullFormatter = null;
+  let tickFormatter = null;
+
+  function escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, m => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+  }
+
+  function csvSafeText(val) {
+    const s = String(val ?? '');
+    const guarded = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    return `"${guarded.replace(/"/g, '""')}"`;
+  }
+
+  function readFinite(id, fallback) {
+    const n = parseFloat(document.getElementById(id).value);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function getTimeZone() {
+    if (tzMode === 'device') return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return tzMode;
+  }
+
+  function ensureFormatters() {
+    const tz = getTimeZone();
+    if (tz === cachedTz && fullFormatter && tickFormatter) return;
+    cachedTz = tz;
+    fullFormatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+      hour12: false, hourCycle: 'h23'
+    });
+    tickFormatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+      hour12: false, hourCycle: 'h23'
+    });
+  }
+
+  function formatTs(unixSec) {
+    ensureFormatters();
+    return fullFormatter.format(new Date(unixSec * 1000));
+  }
+
+  function formatTick(time) {
+    ensureFormatters();
+    if (typeof time === 'number') return tickFormatter.format(new Date(time * 1000));
+    if (time && typeof time === 'object' && 'year' in time) {
+      return `${time.day}/${time.month}`;
+    }
+    return String(time);
+  }
+
   function loadSettings() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
       if (saved.theme === 'dark' || saved.theme === 'light') currentTheme = saved.theme;
-      ['symbol', 'interval', 'capital', 'riskPct', 'slPct', 'tpPct', 'feePct', 'slipPct'].forEach(id => {
+      if (['device', 'Asia/Kolkata', 'UTC'].includes(saved.tzMode)) tzMode = saved.tzMode;
+      ['symbol', 'interval', 'capital', 'riskPct', 'maxLev', 'slPct', 'tpPct', 'feePct', 'slipPct'].forEach(id => {
         if (saved[id] !== undefined) document.getElementById(id).value = saved[id];
       });
     } catch (_) {}
@@ -229,17 +344,40 @@
 
   function saveSettings() {
     try {
-      const data = { theme: currentTheme };
-      ['symbol', 'interval', 'capital', 'riskPct', 'slPct', 'tpPct', 'feePct', 'slipPct'].forEach(id => {
+      const data = { theme: currentTheme, tzMode };
+      ['symbol', 'interval', 'capital', 'riskPct', 'maxLev', 'slPct', 'tpPct', 'feePct', 'slipPct'].forEach(id => {
         data[id] = document.getElementById(id).value;
       });
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
+    } catch (_) {}
+  }
+
+  function saveJournal() {
+    try {
+      localStorage.setItem(JOURNAL_KEY, JSON.stringify({
+        capital: readFinite('capital', 1000),
+        trades
+      }));
+    } catch (_) {}
+  }
+
+  function loadJournal() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(JOURNAL_KEY) || 'null');
+      if (raw && Array.isArray(raw.trades)) {
+        trades = raw.trades;
+        if (Number.isFinite(raw.capital) && raw.capital > 0) {
+          document.getElementById('capital').value = raw.capital;
+        }
+      }
     } catch (_) {}
   }
 
   loadSettings();
+  loadJournal();
   document.body.setAttribute('data-theme', currentTheme);
   document.getElementById('themeBtn').textContent = currentTheme === 'dark' ? 'Light' : 'Dark';
+  document.getElementById('tzMode').value = tzMode;
 
   function chartColors(theme) {
     return theme === 'dark'
@@ -252,7 +390,8 @@
   const chart = LightweightCharts.createChart(chartEl, {
     layout: { background: { color: initC.bg }, textColor: initC.text },
     grid: { vertLines: { color: initC.grid }, horzLines: { color: initC.grid } },
-    timeScale: { timeVisible: true, secondsVisible: false },
+    timeScale: { timeVisible: true, secondsVisible: false, tickMarkFormatter: formatTick },
+    localization: { timeFormatter: formatTs },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal }
   });
   const series = chart.addCandlestickSeries({
@@ -260,12 +399,17 @@
     borderVisible: false, wickUpColor: '#16a34a', wickDownColor: '#dc2626'
   });
 
+  // Equity curve uses sequential trade numbers (1, 2, 3...) to avoid out-of-order timestamp crashes
   const eqEl = document.getElementById('equity-chart');
   const eqChart = LightweightCharts.createChart(eqEl, {
     layout: { background: { color: initC.bg }, textColor: initC.text },
     grid: { vertLines: { color: initC.grid }, horzLines: { color: initC.grid } },
     rightPriceScale: { borderVisible: false },
-    timeScale: { timeVisible: true, secondsVisible: false }
+    timeScale: {
+      visible: true,
+      tickMarkFormatter: (t) => `T#${t}`
+    },
+    localization: { timeFormatter: (t) => `Trade #${t}` }
   });
   const eqSeries = eqChart.addAreaSeries({
     lineColor: '#2563eb',
@@ -274,11 +418,20 @@
     lineWidth: 2
   });
 
-  // ResizeObserver for smooth mobile/desktop resizing
   new ResizeObserver(() => {
     chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
     eqChart.applyOptions({ width: eqEl.clientWidth, height: eqEl.clientHeight });
   }).observe(chartEl);
+
+  function applyTimezone() {
+    tzMode = document.getElementById('tzMode').value;
+    cachedTz = '';
+    saveSettings();
+    chart.applyOptions({
+      localization: { timeFormatter: formatTs },
+      timeScale: { tickMarkFormatter: formatTick }
+    });
+  }
 
   function toggleTheme() {
     currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
@@ -290,210 +443,42 @@
     saveSettings();
   }
 
-  function sortAndDedup(candles) {
-    candles.sort((a, b) => a.time - b.time);
-    const out = [];
-    for (const c of candles) {
-      if (!out.length || out[out.length - 1].time !== c.time) out.push(c);
-      else out[out.length - 1] = c;
-    }
-    return out;
+  function onBackdropClick(e) {
+    if (e.target === document.getElementById('modalBackdrop')) closeModal();
   }
 
-  async function loadCryptoData(loadOlder = false) {
-    const sym = document.getElementById('symbol').value.trim().toUpperCase() || 'BTCUSDT';
-    const iv = document.getElementById('interval').value;
-    saveSettings();
-    document.getElementById('status').textContent = loadOlder ? 'Loading older...' : 'Fetching...';
-
-    let url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${iv}&limit=1000`;
-    if (loadOlder && allCandles.length) {
-      const oldestMs = (allCandles[0].time - IST_OFFSET) * 1000 - 1;
-      url += `&endTime=${oldestMs}`;
-    }
-
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status} (${sym})`);
-      const data = await res.json();
-      if (!Array.isArray(data) || !data.length) throw new Error('No candle data returned');
-
-      const parsed = data.map(d => ({
-        time: Math.floor(d[0] / 1000) + IST_OFFSET,
-        open: parseFloat(d[1]),
-        high: parseFloat(d[2]),
-        low: parseFloat(d[3]),
-        close: parseFloat(d[4])
-      }));
-
-      if (loadOlder && allCandles.length) {
-        const added = parsed.length;
-        allCandles = sortAndDedup([...parsed, ...allCandles]);
-        cursor = Math.min(cursor + added, allCandles.length);
-        renderFullSlice();
-        document.getElementById('status').textContent = `+${added} older bars (${allCandles.length} total)`;
-      } else {
-        allCandles = sortAndDedup(parsed);
-        resetReplay(Math.min(150, allCandles.length));
-        document.getElementById('status').textContent = `${sym} ${iv} (${allCandles.length} bars, IST)`;
-      }
-    } catch (e) {
-      document.getElementById('status').textContent = `Fetch error: ${e.message}. Use CSV.`;
+  function closeModal() {
+    document.getElementById('modalBackdrop').classList.remove('open');
+    if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
+      lastFocusedEl.focus();
+      lastFocusedEl = null;
     }
   }
 
-  function handleCSV(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => {
-      const rawLines = ev.target.result.trim().split(/\r?\n/).filter(Boolean);
-      if (!rawLines.length) return;
+  function openInfoModal(type, triggerEl) {
+    lastFocusedEl = triggerEl || document.activeElement;
+    const title = type === 'disclaimer' ? 'Disclaimer' : 'Privacy Summary';
+    const body = type === 'disclaimer'
+      ? 'No real funds are used. ReplayForge is a simulated backtesting tool for educational purposes only and is not investment advice.'
+      : 'Market candles are loaded from public endpoints or local CSV files. Settings and trade journals stay in local storage. For Play Store listing, host a public privacy.html page.';
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').textContent = body;
+    const actions = document.getElementById('modalActions');
+    actions.innerHTML = `<button class="primary" id="modalCloseBtn" onclick="closeModal()">Close</button>`;
+    document.getElementById('modalBackdrop').classList.add('open');
+    document.getElementById('modalCloseBtn').focus();
+  }
 
-      const delim = rawLines[0].includes(';') ? ';' : ',';
-      const firstParts = rawLines[0].split(delim);
-      const hasHeader = isNaN(Number(firstParts[1])) || isNaN(Number(firstParts[2]));
-      const lines = hasHeader ? rawLines.slice(1) : rawLines;
-
-      const parsed = [];
-      for (const l of lines) {
-        const cols = l.split(delim).map(x => x.trim());
-        if (cols.length < 5) continue;
-        let tRaw = cols[0];
-        let ts;
-        if (!isNaN(Number(tRaw))) {
-          const n = Number(tRaw);
-          ts = n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
-        } else {
-          ts = Math.floor(new Date(tRaw).getTime() / 1000);
-        }
-        const o = parseFloat(cols[1]), h = parseFloat(cols[2]), lw = parseFloat(cols[3]), c = parseFloat(cols[4]);
-        if ([ts, o, h, lw, c].some(v => isNaN(v))) continue;
-        parsed.push({ time: ts + IST_OFFSET, open: o, high: h, low: lw, close: c });
-      }
-
-      if (!parsed.length) {
-        document.getElementById('status').textContent = 'Invalid CSV format (need time,o,h,l,c)';
-        return;
-      }
-      allCandles = sortAndDedup(parsed);
-      resetReplay(Math.min(150, allCandles.length));
-      document.getElementById('status').textContent = `CSV loaded (${allCandles.length} bars)`;
+  function confirmAction(action, triggerEl) {
+    lastFocusedEl = triggerEl || document.activeElement;
+    const labels = {
+      reset: ['Reset Replay?', 'Clears the open trade and resets the cursor. Journal remains saved.'],
+      random: ['Random Start?', 'Jumps to a random bar and clears the open trade. Journal remains saved.'],
+      clearJournal: ['Clear Trade Journal?', 'Permanently deletes all trades and unlocks starting capital.']
     };
-    reader.readAsText(file);
-  }
-
-  function renderFullSlice() {
-    if (!allCandles.length) return;
-    series.setData(allCandles.slice(0, cursor));
-    series.setMarkers(markers);
-    document.getElementById('barInfo').textContent = `Bar: ${cursor} / ${allCandles.length}`;
-  }
-
-  function resetReplay(startCursor = 100) {
-    stopPlay();
-    clearPositionLines();
-    openPos = null;
-    trades = [];
-    markers = [];
-    cursor = allCandles.length ? Math.min(Math.max(10, startCursor), allCandles.length) : 0;
-    const baseCap = parseFloat(document.getElementById('capital').value) || 1000;
-    equityPoints = allCandles.length ? [{ time: allCandles[cursor - 1].time, value: baseCap }] : [];
-    eqSeries.setData(equityPoints);
-    document.getElementById('posVal').textContent = 'None';
-    document.getElementById('closeBtn').disabled = true;
-    renderFullSlice();
-    updateStats();
-    chart.timeScale().fitContent();
-  }
-
-  function randomStart() {
-    if (allCandles.length < 60) return;
-    const min = 50;
-    const max = Math.max(min, allCandles.length - 50);
-    const pick = Math.floor(Math.random() * (max - min)) + min;
-    resetReplay(pick);
-  }
-
-  function jumpToLatest() {
-    if (!allCandles.length) return;
-    stopPlay();
-    cursor = allCandles.length;
-    renderFullSlice();
-    chart.timeScale().scrollToRealTime();
-  }
-
-  function nextBar() {
-    if (!allCandles.length || cursor >= allCandles.length) {
-      stopPlay();
-      return;
-    }
-    const bar = allCandles[cursor];
-    cursor++;
-    series.update(bar); // Fast incremental update
-    document.getElementById('barInfo').textContent = `Bar: ${cursor} / ${allCandles.length}`;
-    if (openPos) checkSLTP(bar); // Checked strictly on advancing bar
-  }
-
-  function skipBars(n) {
-    for (let i = 0; i < n; i++) {
-      if (cursor >= allCandles.length) break;
-      nextBar();
-    }
-  }
-
-  function togglePlay() {
-    if (isPlaying) stopPlay();
-    else {
-      if (cursor >= allCandles.length) return;
-      isPlaying = true;
-      document.getElementById('playBtn').textContent = '⏸ Pause';
-      timer = setInterval(nextBar, parseInt(document.getElementById('speed').value, 10));
-    }
-  }
-
-  function stopPlay() {
-    isPlaying = false;
-    clearInterval(timer);
-    document.getElementById('playBtn').textContent = '▶ Play';
-  }
-
-  function updateSpeed() {
-    if (isPlaying) { stopPlay(); togglePlay(); }
-  }
-
-  function clearPositionLines() {
-    if (entryLine) { series.removePriceLine(entryLine); entryLine = null; }
-    if (slLine) { series.removePriceLine(slLine); slLine = null; }
-    if (tpLine) { series.removePriceLine(tpLine); tpLine = null; }
-  }
-
-  function currentBalance() {
-    const startCap = parseFloat(document.getElementById('capital').value) || 1000;
-    return startCap + trades.reduce((acc, t) => acc + t.pnlUsd, 0);
-  }
-
-  function openTrade(side) {
-    if (!allCandles.length || openPos) return;
-    const bar = allCandles[cursor - 1];
-    const slP = parseFloat(document.getElementById('slPct').value) / 100;
-    const tpP = parseFloat(document.getElementById('tpPct').value) / 100;
-    const riskPct = parseFloat(document.getElementById('riskPct').value) / 100;
-    const slipP = parseFloat(document.getElementById('slipPct').value) / 100;
-
-    if (slP <= 0 || riskPct <= 0) return;
-
-    const bal = currentBalance();
-    const riskUsd = Math.max(0, bal * riskPct);
-    const entry = side === 'LONG' ? bar.close * (1 + slipP) : bar.close * (1 - slipP);
-    const sl = side === 'LONG' ? entry * (1 - slP) : entry * (1 + slP);
-    const tp = side === 'LONG' ? entry * (1 + tpP) : entry * (1 - tpP);
-    const notional = riskUsd / slP; // Position size based on risk % & SL distance
-    const note = document.getElementById('tradeNote').value.trim();
-
-    openPos = { side, entry, sl, tp, notional, riskUsd, entryTime: bar.time, entryIdx: cursor - 1, note };
-    entryLine = series.createPriceLine({ price: entry, color: '#2563eb', lineWidth: 1, title: 'ENTRY' });
-    slLine = series.createPriceLine({ price: sl, color: '#dc2626', lineWidth: 1, lineStyle: 2, title: 'SL' });
-    tpLine = series.createPriceLine({ price: tp, color: '#16a34a', lineWidth: 1, lineStyle: 2, title: 'TP' });
-
-   
+    const [title, body] = labels[action];
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').textContent = body;
+    const actions = document.getElementById('modalActions');
+    actions.innerHTML = `
+      <button id="modalCancelBtn" onclick="closeModal(
