@@ -89,7 +89,7 @@
       background: var(--surface);
     }
     #chart, #equity-chart { width: 100%; height: 100%; }
-    .status { font-size: 12px; color: var(--muted); margin-left: auto; }
+    .status { font-size: 12px; color: var(--muted); margin-left: auto; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; }
     .card .label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
@@ -227,7 +227,7 @@
     <div class="card"><div class="label">Max Streak W/L</div><div class="val" id="streakVal">0 / 0</div></div>
   </div>
 
-  <!-- Equity Curve (Trade # based) -->
+  <!-- Equity Curve -->
   <div id="equity-wrap">
     <div id="equity-chart"></div>
   </div>
@@ -256,9 +256,18 @@
   </div>
 
 <script>
+  window.addEventListener('error', (e) => {
+    const st = document.getElementById('status');
+    if (st) st.textContent = `JS Error: ${e.message || 'Unknown error'}`;
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const st = document.getElementById('status');
+    if (st) st.textContent = `Async Error: ${e.reason?.message || String(e.reason || 'Promise failed')}`;
+  });
+
   const INTERVAL_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
-  const SETTINGS_KEY = 'replayforge_v4_settings';
-  const JOURNAL_KEY = 'replayforge_v4_journal';
+  const SETTINGS_KEY = 'replayforge_v41_settings';
+  const JOURNAL_KEY = 'replayforge_v41_journal';
 
   let allCandles = [];
   let dataSource = 'none';
@@ -276,7 +285,6 @@
   let tzMode = 'device';
   let lastFocusedEl = null;
 
-  // Cached Intl formatters per timezone
   let cachedTz = '';
   let fullFormatter = null;
   let tickFormatter = null;
@@ -309,11 +317,11 @@
     cachedTz = tz;
     fullFormatter = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
-      hour12: false, hourCycle: 'h23'
+      hourCycle: 'h23'
     });
     tickFormatter = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
-      hour12: false, hourCycle: 'h23'
+      hourCycle: 'h23'
     });
   }
 
@@ -399,7 +407,8 @@
     borderVisible: false, wickUpColor: '#16a34a', wickDownColor: '#dc2626'
   });
 
-  // Equity curve uses sequential trade numbers (1, 2, 3...) to avoid out-of-order timestamp crashes
+  // Positive ascending synthetic timestamps for trade-by-trade equity curve
+  const EQ_BASE_TS = 1700000000;
   const eqEl = document.getElementById('equity-chart');
   const eqChart = LightweightCharts.createChart(eqEl, {
     layout: { background: { color: initC.bg }, textColor: initC.text },
@@ -407,9 +416,9 @@
     rightPriceScale: { borderVisible: false },
     timeScale: {
       visible: true,
-      tickMarkFormatter: (t) => `T#${t}`
+      tickMarkFormatter: (t) => `T#${Math.max(0, Math.round(Number(t) - EQ_BASE_TS))}`
     },
-    localization: { timeFormatter: (t) => `Trade #${t}` }
+    localization: { timeFormatter: (t) => `Trade #${Math.max(0, Math.round(Number(t) - EQ_BASE_TS))}` }
   });
   const eqSeries = eqChart.addAreaSeries({
     lineColor: '#2563eb',
@@ -473,12 +482,4 @@
     lastFocusedEl = triggerEl || document.activeElement;
     const labels = {
       reset: ['Reset Replay?', 'Clears the open trade and resets the cursor. Journal remains saved.'],
-      random: ['Random Start?', 'Jumps to a random bar and clears the open trade. Journal remains saved.'],
-      clearJournal: ['Clear Trade Journal?', 'Permanently deletes all trades and unlocks starting capital.']
-    };
-    const [title, body] = labels[action];
-    document.getElementById('modalTitle').textContent = title;
-    document.getElementById('modalBody').textContent = body;
-    const actions = document.getElementById('modalActions');
-    actions.innerHTML = `
-      <button id="modalCancelBtn" onclick="closeModal(
+      random: ['Random Start?', 'Jumps 
